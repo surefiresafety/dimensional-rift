@@ -89,24 +89,16 @@ function Looks.dressHair(model: Model, look: { [string]: any })
 	end
 	-- Every style starts from a cap over the crown.
 	piece(Enum.PartType.Ball, Vector3.new(s.X * 1.08, s.Y * 0.85, s.Z * 1.1), CFrame.new(0, s.Y * 0.22, -s.Z * 0.04))
-	if style == "long" or style == "ponytail" or style == "megumi" or style == "yuta" then
+	if style == "long" or style == "ponytail" or style == "locs" or style == "braid" then
 		piece(
 			Enum.PartType.Block,
-			Vector3.new(s.X * 0.9, s.Y * (if style == "long" then 1.3 else 0.9), s.Z * 0.3),
+			Vector3.new(s.X * 0.9, s.Y * (if style == "ponytail" then 0.9 else 1.3), s.Z * 0.3),
 			CFrame.new(0, -s.Y * 0.2, -s.Z * 0.5)
 		)
 	end
-	if
-		style == "spiky"
-		or style == "naruto"
-		or style == "gojo"
-		or style == "sasuke"
-		or style == "kakashi"
-		or style == "sukuna"
-	then
-		local n = if style == "gojo" then 9 else 7
-		for i = 1, n do
-			local a = (i / n) * math.pi * 2
+	if style == "spiky" or style == "swept" or style == "tufts" then
+		for i = 1, 7 do
+			local a = (i / 7) * math.pi * 2
 			local tilt = CFrame.Angles(math.sin(a) * 0.7, 0, math.cos(a) * 0.7)
 			piece(
 				Enum.PartType.Block,
@@ -115,7 +107,7 @@ function Looks.dressHair(model: Model, look: { [string]: any })
 			)
 		end
 	end
-	if style == "bun" then
+	if style == "bun" or style == "topknot" then
 		piece(
 			Enum.PartType.Ball,
 			Vector3.new(s.X * 0.45, s.Y * 0.45, s.Z * 0.45),

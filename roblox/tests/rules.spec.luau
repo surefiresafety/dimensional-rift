@@ -1,6 +1,6 @@
 --!strict
 -- The combat rules, checked against the web build. Expected values come from
--- the formulas in web3d/rift3d.html (enemyTakeHit, hurtPlayer, rollCrit, the
+-- the formulas in web3d/rift3d.html (enemyTakeHit, hurtPlayer, the
 -- status loop in updateEnemies), run with the same inputs.
 
 local H = require("./harness")
@@ -16,7 +16,7 @@ H.test("the nature wheel", function()
 	H.eq(rules:effectiveness("wind", "fire"), 0.5, "wind on fire")
 	H.eq(rules:effectiveness("water", "fire"), 2, "water on fire")
 	H.eq(rules:effectiveness("lightning", "lightning"), 1, "mirror match")
-	H.eq(rules:effectiveness("cursed", "fire"), 1, "off the wheel")
+	H.eq(rules:effectiveness("rift", "fire"), 1, "off the wheel")
 	H.eq(rules:effectiveness("sound", "earth"), 1, "sound is off the wheel")
 end)
 
@@ -72,39 +72,16 @@ H.test("damage to the player", function()
 	H.eq(rules:damageToPlayer(40, "fire", "wind", 0.5), 80, "a wind player takes double from fire")
 end)
 
-H.test("hunger makes a symbiote hit harder", function()
-	H.eq(Rules.hungerMul(100), 1, "full")
-	H.eq(Rules.hungerMul(0), 1.5, "empty")
-	H.eq(Rules.hungerMul(50), 1.25, "half")
-	H.eq(Rules.hungerMul(nil), 1, "no hunger at all")
-end)
-
 H.test("cost is rounded up after every discount", function()
 	H.eq(Rules.castCost({ cost = 15 }), 15, "plain")
-	H.eq(Rules.castCost({ cost = 15 }, { buffCostMul = 0.6 }), 9, "Gate of Life")
-	H.eq(Rules.castCost({ cost = 10 }, { weaponCostMul = 0.55 }), 6, "5.5 rounds up")
+	H.eq(Rules.castCost({ cost = 15 }, { buffCostMul = 0.6 }), 9, "a buff's discount")
+	H.eq(Rules.castCost({ cost = 10 }, { outputCostMul = 0.55 }), 6, "5.5 rounds up")
 end)
 
-H.test("cooldowns: normal, flat, none, and weapon-scaled", function()
+H.test("cooldowns: normal, flat and none", function()
 	H.eq(Rules.cooldownFor({ cd = 4 }, {}), 4, "plain")
-	H.eq(Rules.cooldownFor({ cd = 4 }, { cdFlat = 0.5 }), 0.5, "Gojo's half second")
+	H.eq(Rules.cooldownFor({ cd = 4 }, { cdFlat = 0.5 }), 0.5, "a flat half second")
 	H.eq(Rules.cooldownFor({ cd = 4 }, { noCd = true }), nil, "no cooldown at all")
-	H.eq(Rules.cooldownFor({ cd = 4 }, {}, 0.5), 2, "Slaughter Demon halves it")
-end)
-
-H.test("crit rolls and the ramp", function()
-	local crit = { chance = 0.45, mul = 2.6, ramp = 0.08 }
-	local mul, ramp, landed = Rules.rollCrit(crit, 0, 0.3)
-	H.eq(mul, 2.6, "landed multiplier")
-	H.eq(ramp, 0, "ramp resets on a hit")
-	H.eq(landed, true, "landed")
-	mul, ramp, landed = Rules.rollCrit(crit, 0, 0.9)
-	H.eq(mul, 1, "a miss does nothing")
-	H.eq(ramp, 0.08, "and builds the ramp")
-	-- The ramp carries: 0.45 + 0.08 = 0.53 now beats a 0.5 roll.
-	mul = Rules.rollCrit(crit, ramp, 0.5)
-	H.eq(mul, 2.6, "the ramp turns a near miss into a hit")
-	H.eq((Rules.rollCrit(nil, 0.2, 0)), 1, "no crit table")
 end)
 
 H.test("knockback: bosses and big things shrug more of it off", function()
@@ -146,8 +123,8 @@ end)
 
 H.test("crowd control stops or slows movement", function()
 	H.eq(Rules.speedMul({}), 1, "free")
-	H.eq(Rules.speedMul({ webbed = 1 }), 0.4, "webbed")
-	H.eq(Rules.speedMul({ root = 1, webbed = 1 }), 0, "rooted wins")
+	H.eq(Rules.speedMul({ slow = 1 }), 0.5, "slowed")
+	H.eq(Rules.speedMul({ root = 1, slow = 1 }), 0, "rooted wins")
 	H.eq(Rules.speedMul({ stun = 1 }), 0, "stunned")
 end)
 
@@ -167,15 +144,7 @@ H.test("output tiers", function()
 	H.eq(Rules.outputTier(tiers, 12), 3, "ten and over")
 end)
 
-H.test("weapons cycle in order and wrap", function()
-	local order = { "a", "b", "c" }
-	H.eq(Rules.nextWeapon(order, nil), "a", "nothing drawn")
-	H.eq(Rules.nextWeapon(order, "a"), "b", "next")
-	H.eq(Rules.nextWeapon(order, "c"), "a", "wraps")
-	H.eq(Rules.nextWeapon(order, "zzz"), "a", "unknown starts over")
-end)
-
-H.test("reverse time picks the newest snapshot old enough", function()
+H.test("rewind picks the newest snapshot old enough", function()
 	local h = {}
 	for t = 0, 10 do
 		table.insert(h, { t = t, hp = t * 10, se = 0, x = 0, y = 0, z = 0 })
@@ -183,23 +152,6 @@ H.test("reverse time picks the newest snapshot old enough", function()
 	H.eq((Rules.rewindSnapshot(h, 10, 6) :: any).t, 4, "six seconds back from ten")
 	H.eq((Rules.rewindSnapshot(h, 3, 6) :: any).t, 0, "not that much history: the oldest")
 	H.eq(Rules.rewindSnapshot({}, 3, 6), nil, "no history at all")
-end)
-
-H.test("the suit eats its share, and a torn suit eats nothing", function()
-	local eaten, through = Rules.suitAbsorb(100, 0.45, 420, false)
-	H.eq(eaten, 45, "venom's share")
-	H.eq(through, 55, "the rest")
-	eaten, through = Rules.suitAbsorb(100, 0.45, 20, false)
-	H.eq(eaten, 20, "only what the suit has left")
-	H.eq(through, 80, "the rest goes through")
-	eaten = Rules.suitAbsorb(100, 0.45, 420, true)
-	H.eq(eaten, 0, "torn")
-end)
-
-H.test("the bond: sound is worst, then fire, nothing else touches it", function()
-	H.eq(Rules.bondLoss("sound", 10), 8, "sound")
-	H.eq(Rules.bondLoss("fire", 10), 5.5, "fire")
-	H.eq(Rules.bondLoss("water", 10), 0, "water")
 end)
 
 return H

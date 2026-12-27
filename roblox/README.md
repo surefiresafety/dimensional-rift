@@ -10,16 +10,11 @@ ultimate.
 > Studio. **None of it has been run inside Roblox Studio yet.** Expect a first
 > session of small fixes. See *What was checked* below.
 
-## Before you publish: the characters are someone else's
+## The characters
 
-Naruto, Jujutsu Kaisen and Marvel characters are owned by Shueisha/Viz, Shueisha/
-MAPPA and Disney. A Roblox experience that uses their names, likenesses and
-technique names can be taken down under Roblox's Terms of Use and by DMCA notices,
-and rightsholders do file them against anime battleground games. Building and
-testing privately is fine. Before you publish, decide on original names and looks.
-The popular battleground games use characters *inspired by* a series with different
-names (a "Hero Hunter", not a named hero). Names and looks all come from
-`web3d/rift3d.html` through the exporter, so you rename them in one place.
+Everyone here is original: twelve people of Halfway City, the eight of the Lantern
+Monastery, ten keepers and the creatures of nine worlds. Names, looks and techniques
+all come from `web3d/rift3d.html` through the exporter, so change them there.
 
 ## Opening it
 
@@ -45,7 +40,7 @@ rojo serve             # then, in Studio: Plugins > Rojo > Connect
 | `src/shared/Remotes.luau` | | The six RemoteEvents and what each carries. |
 | `src/shared/Signature.luau` | | The E key for the characters whose signature is a technique. |
 | `src/server/` | `ServerScriptService.Server` | `Combat` (state, hitting enemies and players), `Abilities` (one handler per technique type), `Projectiles` (swept hits), `Enemies` (spawning and AI), `Waves`, `World` (lighting and a placeholder arena), `Looks` (bodies and hair). |
-| `src/client/` | `StarterPlayerScripts.Client` | `Hud`, `Select` (character select with universe filters and search), `Fx` (draws what the server reports), `Input`, `Movement` (web-swing and flight). |
+| `src/client/` | `StarterPlayerScripts.Client` | `Hud`, `Select` (character select with home filters and search), `Fx` (draws what the server reports), `Input`, `Movement` (grapple swing and flight). |
 | `tests/` | | Lune tests: `lune run tests/run` (or `npm run test:roblox`). |
 
 ## How it fits together
@@ -59,7 +54,7 @@ rojo serve             # then, in Studio: Plugins > Rojo > Connect
   the server used. Damage numbers, rings, beams, slashes and domains come in as `Fx`
   events.
 - **Movement is the one exception.** The client already controls its own character's
-  physics in Roblox, so web-swinging (a real `RopeConstraint` on an anchor found by the
+  physics in Roblox, so swinging (a real `RopeConstraint` on an anchor found by the
   web build's fan of rays) and flight (a `LinearVelocity`) run on the client.
 - **Units.** The data stays in web-build units and is scaled by `STUDS_PER_UNIT` where
   it is used. Change it in one place.
@@ -68,45 +63,34 @@ rojo serve             # then, in Studio: Plugins > Rojo > Connect
 
 | | |
 | --- | --- |
-| Characters | All 46, with their five techniques, pools, passives' numbers, energy and ultimates |
-| Technique types | 16 of 21, which covers 274 of the 282 techniques: projectile, melee, dash, beam, trap, pull, yank, teleport, buff, heal, shield, evade, freeze, clones, domain, toggle |
-| Ultimates | All technique ultimates, plus the Venom / Anti-Venom / Sukuna transforms and Mahoraga |
-| Combat rules | Nature wheel, armour, defence-down, buffs, lifesteal (including Berserker Rage's), crits and their ramp, knockback, enrage, burn/poison/bleed, root/paralyse/webbed/stun, shields with reflect and heal, Infinity, evasion |
-| Enemies | All 118, including the 46 character bosses and 32 alphas, with melee, ranged bursts and arcs, summons and enrage |
-| Worlds | All 9 worlds' waves, boss ladders and filler, their lighting and fog, and a placeholder skyline |
+| Characters | All 20, with their five techniques, health, energy and ultimates |
+| Technique types | All 28. A few are simpler than in the browser: `beat` is one beat with no rhythm to keep, summons strike from beside you rather than walking about, and the ascension is a strong buff |
+| Combat rules | Nature wheel, armour, buffs, knockback, burn/poison/bleed, root/slow/fear, shields with reflect and heal, evasion, decoys, echo, rewind |
+| Enemies | 42: the creatures, their elders and the keepers. Close attacks, charges and rings are warned on the ground first |
+| Keepers | All eleven fight with a slam, a ring and a walking volley, and hurry as they weaken. Their own moves and arenas are browser-only so far |
+| Worlds | All 9 worlds' waves and keepers, their lighting and fog, and a placeholder skyline |
 | Screens | HUD (health, energy, ability rail with cooldowns, wave, log, banner) and Select Character |
-| Controls | 1–5, G, E / right mouse (signature), M. ContextActionService also adds touch buttons for phones. |
+| Controls | 1-5, G, E / right mouse (signature), M. ContextActionService also adds touch buttons for phones. |
 
 ## What is not ported yet
 
 Rough priority order:
 
-1. **Five technique types.** 7 equipped techniques use them and say "not in the Roblox
-   build yet" when cast. `switch` (Toji, Maki, Iron Man and Top Hat's weapon and suit
-   sets, with `Data/Arsenals`), `rewind` (Sasuke's Reverse Time), `possess` (Kenjaku),
-   `devour` (Venom's Feed) and `self` (a decoy).
-2. **The symbiote systems:** suit health, hunger, bond, the takeover at under 100 HP,
-   detaching, the lines of text, auto-tendrils (R), Doc Ock's arms.
-3. **Output charge (B)** and the Shadow Clone army. Ability handlers already take the
-   multiplier (`B`); nothing sets it yet.
-4. **The real arenas.** `World` builds a ring of blocks. Build each world in Studio as
-   a Model named after its map id (`times_square`, `jujutsu_high`, …) under
+1. **Fists:** the four-hit combo, launches and air hits, block and parry, and dodge.
+2. **Each keeper's own moves, phases and arena.**
+3. **The Omen Eye**, output charge (B), and the monastery's whirls and own weapons.
+   E does a short whirl for them.
+4. **The story, daily jobs, outfits, tutorial, levels and saving** (DataStoreService).
+5. **The real arenas.** `World` builds a ring of blocks. Build each world in Studio as
+   a Model named after its map id (`crossways`, `hilltop`, ...) under
    `ServerStorage.Maps`, and it replaces the placeholder automatically.
-5. **Gates between worlds (Q), the world map (N) and the loadout screen (Tab).**
+6. **Gates between worlds (Q), the world map (N) and the loadout screen (Tab).**
    Absorbed techniques are recorded (`learned`) but cannot be slotted yet.
-6. **Looks.** Bodies are R15 in each character's colours with a hair shape made from
-   parts. For real hair and clothes, put catalog asset ids in `Looks.ACCESSORIES`. The
-   select screen shows colour strips rather than spinning 3D previews (`ViewportFrame`
-   is the next step).
-7. **Enemy shapes.** Toads, blobs, wraiths, golems and imps are a body shape over a
-   hidden R15 walker. It works, but proper models or MeshParts would look better.
-8. **Conditions.** In the web build a run sometimes rolls a random event. The first
-   one is Visitors: a UFO tries to abduct you. The two greys, the craft, and the
-   Abduction Ray and Probe Pistol they drop are already in the exported data. The
-   craft's behaviour (tracking, warning, beam, lift, abduction) is not ported yet.
-9. **Multiplayer modes.** Co-op works by default: everyone on a server shares the
-   waves. Versus does not exist yet.
-10. **Saving** (DataStoreService): unlocked techniques and progress.
+7. **Looks.** Bodies are R15 in each character's colours with a hair shape made from
+   parts. For real hair and clothes, put catalog asset ids in `Looks.ACCESSORIES`.
+8. **Enemy shapes.** Creatures and keepers are a simple body over a hidden R15 walker.
+9. **The saucer**, and versus mode. Co-op works by default: everyone on a server
+   shares the waves.
 
 ## Keeping the two builds in step
 

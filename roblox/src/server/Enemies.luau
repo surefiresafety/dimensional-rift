@@ -1,5 +1,5 @@
 --!strict
--- Spawning and driving enemies. Human-shaped ones and every character boss
+-- Spawning and driving enemies. Human-shaped ones and visitors
 -- are R15 rigs in their costume colours; the creature shapes (toad, blob,
 -- wraith, golem, imp) are an R15 walker with its limbs hidden inside a body
 -- shape, so they path and animate like everything else.
@@ -42,6 +42,7 @@ local SHAPES: { [string]: { part: Enum.PartType, size: Vector3 } } = {
 	blob = { part = Enum.PartType.Ball, size = Vector3.new(2.2, 2.2, 2.2) },
 	wraith = { part = Enum.PartType.Ball, size = Vector3.new(1.8, 2.8, 1.8) },
 	golem = { part = Enum.PartType.Block, size = Vector3.new(2.6, 3.2, 2) },
+	boss = { part = Enum.PartType.Block, size = Vector3.new(2.6, 3.4, 2) },
 	imp = { part = Enum.PartType.Ball, size = Vector3.new(1.5, 1.7, 1.5) },
 }
 
@@ -72,7 +73,7 @@ local function creatureBody(model: Model, t: any)
 	w.Part1 = body
 	w.Parent = body
 	body.Parent = model
-	-- One big eye, which is most of what makes a curse read as a curse.
+	-- One big eye, which is most of what gives these creatures a face.
 	local eye = Instance.new("Part")
 	eye.Shape = Enum.PartType.Ball
 	eye.Size = Vector3.one * body.Size.X * 0.32
@@ -137,13 +138,12 @@ function Enemies.spawn(id: string, at: Vector3): Combat.Enemy?
 		dead = false,
 		nextAttack = now + 1,
 		nextShot = now + (if t.ranged then t.ranged.cd * math.random() else 0),
-		nextSummon = now + (if t.summon then t.summon.every else 0),
 		state = "idle",
 		stateUntil = 0,
 		lungeHit = false,
 		nextCharge = now + (if t.charge then t.charge.cd * (0.5 + math.random()) else 0),
-		nextAura = now + (if t.aura then t.aura.every else 0),
-		allyUntil = 0,
+		nextNova = now + 3,
+		nextMove = now + 3,
 	}
 	table.insert(Combat.enemies, e)
 	Combat.fx("burst", { at = at, color = look.top or 0xb06cff, count = 12 })
@@ -197,49 +197,125 @@ local function shoot(e: Combat.Enemy, target: BasePart)
 	end
 end
 
---- One think for every enemy: chase, strike in reach, shoot at range, summon.
+--- Warns a circle, then hits whoever is still standing in it. Every attack an
+--- enemy has up close goes through here, so it can always be seen coming.
+local function warn(e: Combat.Enemy, at: Vector3, radius: number, time: number, power: number, rest: number)
+	e.state = "windup"
+	e.stateUntil = Combat.now() + time + rest
+	Combat.fx("tell", { at = at, radius = radius, time = time })
+	task.delay(time, function()
+		if e.dead or e.status.stun then
+			return
+		end
+		Combat.fx("ring", { at = at, radius = radius, color = e.t.color or 0xff6a6a })
+		for _, ps in Combat.states do
+			local root = Combat.rootOf(ps.player)
+			if root and ((root.Position - at) * Vector3.new(1, 0, 1)).Magnitude < radius then
+				Combat.hurtPlayer(ps, power, e.t.nature, e)
+			end
+		end
+	end)
+end
+
+--- A keeper's big attacks: a slam on you, a ring around itself, or a volley.
+--- It hurries as its health goes.
+local function keeperMove(e: Combat.Enemy, target: BasePart)
+	local t = e.t
+	local left = e.hum.Health / e.hum.MaxHealth
+	e.nextMove = Combat.now() + (if left < 0.33 then 3 elseif left < 0.66 then 4 else 5.2)
+	local pick = math.random(3)
+	if pick == 1 then
+		warn(e, target.Position, 4.5 * STUDS, 0.95, t.atk * 1.3, 0.8)
+	elseif pick == 2 then
+		warn(e, e.root.Position, 9 * STUDS, 1.15, t.atk * 1.5, 1)
+	else
+		-- Three circles walking towards you, one after another.
+		local from = e.root.Position
+		local to = target.Position
+		for i = 1, 3 do
+			task.delay((i - 1) * 0.35, function()
+				if not e.dead then
+					warn(e, from:Lerp(to, i / 3), 3.4 * STUDS, 0.85, t.atk, 0.6)
+				end
+			end)
+		end
+	end
+end
+
+--- One think for every enemy: chase, strike in reach, shoot at range.
 function Enemies.think()
 	local now = Combat.now()
 	for _, e in table.clone(Combat.enemies) do
 		if e.dead then
 			continue
 		end
+		local t = e.t
 		local ps, target = nearestPlayer(e.root.Position)
 		local mul = Rules.speedMul(e.status)
-		e.hum.WalkSpeed = e.t.speed * STUDS * mul
+		e.hum.WalkSpeed = t.speed * STUDS * mul
+		if t.regen and not e.status.burn then
+			e.hum.Health = math.min(e.hum.MaxHealth, e.hum.Health + t.regen * Config.ENEMY_THINK_INTERVAL)
+		end
 		if not ps or not target then
 			e.hum:MoveTo(e.root.Position)
 			continue
 		end
-		local d = (target.Position - e.root.Position).Magnitude
-		if mul > 0 then
-			e.hum:MoveTo(target.Position)
-		else
+		local gap = target.Position - e.root.Position
+		local d = gap.Magnitude
+		if e.state == "lunge" then
+			if now >= e.stateUntil then
+				e.state = "idle"
+			else
+				e.hum.WalkSpeed = t.charge.speed * STUDS * mul
+				e.hum:MoveTo(e.root.Position + (e.lungeDir :: Vector3) * 20)
+				if not e.lungeHit and d < (1.3 + (t.size or 1)) * STUDS then
+					e.lungeHit = true
+					Combat.hurtPlayer(ps, t.charge.power, t.nature, e)
+				end
+				continue
+			end
+		elseif e.state == "windup" then
+			if now >= e.stateUntil then
+				e.state = "idle"
+			else
+				e.hum:MoveTo(e.root.Position)
+				continue
+			end
+		end
+		if mul <= 0 then
 			e.hum:MoveTo(e.root.Position)
+			continue
 		end
-		local reach = (Config.ENEMY_MELEE_REACH + (e.t.size or 1)) * STUDS
-		if mul > 0 and d <= reach and now >= e.nextAttack then
-			e.nextAttack = now + Config.ENEMY_MELEE_COOLDOWN
-			Combat.hurtPlayer(ps, e.t.atk, e.t.nature, e)
+		e.hum:MoveTo(target.Position)
+
+		local reach = (Config.ENEMY_MELEE_REACH + (t.size or 1)) * STUDS
+		if t.boss and now >= e.nextMove then
+			keeperMove(e, target)
+		elseif t.charge and now >= e.nextCharge and d > reach and d < t.charge.range * STUDS then
+			local flat = gap * Vector3.new(1, 0, 1)
+			e.nextCharge = now + t.charge.cd
+			e.lungeDir = if flat.Magnitude > 0.1 then flat.Unit else e.root.CFrame.LookVector
+			e.lungeHit = false
+			e.state = "windup"
+			e.stateUntil = now + t.charge.tell + 1
+			Combat.fx("tell", { at = e.root.Position, radius = 1.6 * STUDS, time = t.charge.tell })
+			task.delay(t.charge.tell, function()
+				if not e.dead then
+					e.state = "lunge"
+					e.stateUntil = Combat.now() + t.charge.time
+				end
+			end)
+		elseif t.nova and now >= e.nextNova and d < t.nova.radius * STUDS then
+			e.nextNova = now + t.nova.cd
+			warn(e, e.root.Position, t.nova.radius * STUDS, 1, t.nova.power, 1.1)
+		elseif d <= reach and now >= e.nextAttack then
+			e.nextAttack = now + Config.ENEMY_MELEE_COOLDOWN + 0.5
+			warn(e, e.root.Position, reach * 1.1, 0.5, t.atk, 0.5)
 		end
-		local r = e.t.ranged
-		if r and not e.status.stun and not e.status.paralyze and d >= (r.min or 8) * STUDS and now >= e.nextShot then
+		local r = t.ranged
+		if r and e.state == "idle" and d >= (r.min or 8) * STUDS and now >= e.nextShot then
 			e.nextShot = now + r.cd * (0.8 + math.random() * 0.5)
 			shoot(e, target)
-		end
-		local sm = e.t.summon
-		if sm and now >= e.nextSummon then
-			e.nextSummon = now + sm.every
-			local mine = 0
-			for _, o in Combat.enemies do
-				if o.id == sm.of and not o.dead then
-					mine += 1
-				end
-			end
-			for i = 1, math.min(sm.count or 2, (sm.max or 6) - mine) do
-				local a = math.random() * math.pi * 2
-				Enemies.spawn(sm.of, e.root.Position + Vector3.new(math.cos(a), 0, math.sin(a)) * (3 + i) * STUDS)
-			end
 		end
 	end
 end

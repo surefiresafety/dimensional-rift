@@ -57,27 +57,51 @@ function block(opening) {
   return game.slice(start, endOfExpression(game, start) + 1);
 }
 
-const TABLES = ['BEATS', 'NATURE', 'MAX_SLOTS', 'OUTPUT_TIERS', 'ARSENALS', 'SKILLS', 'STYLES', 'GRADES', 'ENEMIES',
-  'MAPS', 'MAP_IDS', 'PORTAL_COLOR', 'CHARACTERS', 'ENEMY_LOOKS', 'E_ACTION', 'WORLD_OF', 'WORLD_LABEL', 'ARMY_TIERS',
-  'SYM_LINES', 'SYM_IDLE', 'BOND_MAX', 'WEB_SLINGERS'];
+const TABLES = ['BEATS', 'NATURE', 'MAX_SLOTS', 'OUTPUT_TIERS', 'SKILLS', 'STYLES', 'GRADES', 'ENEMIES',
+  'MAPS', 'MAP_IDS', 'PORTAL_COLOR', 'CHARACTERS', 'ENEMY_LOOKS', 'E_ACTION', 'WORLD_OF', 'WORLD_LABEL'];
 
-let source = TABLES.map(declaration).join('\n');
+// The monastery's eight are added to STYLES by a loop in a block of its own,
+// which has to run before the tables worked out from STYLES.
+const monastery = (() => {
+  const at = game.indexOf('// --- The Lantern Monastery');
+  if (at < 0) throw new Error('The monastery block is missing');
+  const open = game.indexOf('\n{', at) + 1;
+  return game.slice(open, game.indexOf('\n}', open) + 2);
+})();
+let source = declaration('kit') + '\n' + TABLES.map((t) => declaration(t) + (t === 'STYLES' ? '\n' + monastery : '')).join('\n');
 // A map names the function that builds its geometry; Roblox gets the name.
 source = source.replace(/\bbuild: (build\w+)/g, "build: '$1'");
-// The three curse characters borrow their looks from the *C entries, all on
-// one line of three statements; take the whole line, not the first statement.
-{
-  const at = game.indexOf('CHARACTERS.jogo = CHARACTERS.jogoC;');
-  if (at < 0) throw new Error('The character alias line is missing');
-  source += '\n' + game.slice(at, game.indexOf('\n', at));
-}
-source += '\nconst BOSS_IDS = [], ALPHA_IDS = [];\n' + block('(function buildBosses() {');
+source += '\nconst BOSS_IDS = [], ALPHA_IDS = [];\n' + block('(function buildElders() {');
 source += `\n({ ${[...TABLES, 'BOSS_IDS', 'ALPHA_IDS'].join(', ')} });`;
 
 class Vector3 { constructor(x = 0, y = 0, z = 0) { Object.assign(this, { x, y, z }); } }
 const data = vm.runInNewContext(source, { THREE: { Vector3 } }, { filename: 'rift3d-data.js' });
 // Admin-only characters stay in the browser build; the Roblox game has no admin yet.
-for (const [id, st] of Object.entries(data.STYLES)) if (st.adminOnly) delete data.STYLES[id];
+for (const [id, st] of Object.entries(data.STYLES)) if (st.adminOnly) { delete data.STYLES[id]; delete data.CHARACTERS[id]; delete data.E_ACTION[id]; delete data.WORLD_OF[id]; }
+// Props and the saucer are moved by browser code, so they stay there too.
+for (const [id, e] of Object.entries(data.ENEMIES)) if (e.prop || e.dummy || e.shape === 'ufo') delete data.ENEMIES[id];
+for (const [id, s] of Object.entries(data.SKILLS)) {
+  if (s.origin === 'The Architect') delete data.SKILLS[id];
+}
+
+// E: three signatures are browser code rather than a technique. Roblox casts
+// the nearest thing it can: a burst around the caster.
+const E_SKILLS = {
+  whirl: { name: 'Whirl', origin: 'Monastery', nature: 'wind', cost: 10, cd: 5, type: 'nova', radius: 5, rings: 3, every: .35, power: 26, color: 0xcfe8ff, onHit: { knock: 8 }, desc: 'Spin on the spot and throw everyone back.' },
+  vent: { name: 'Vent', origin: 'Kiln', nature: 'fire', cost: 0, cd: 6, type: 'nova', radius: 7, rings: 1, power: 60, color: 0xff7a2a, onHit: { knock: 16 }, desc: 'Open the furnace door.' },
+  polarity: { name: 'Polarity', origin: 'Magda', nature: 'physical', cost: 8, cd: 5, type: 'zone', at: 'self', radius: 11, duration: .8, tick: .2, power: 6, pull: 16, color: 0x7a9af0, desc: 'Everything nearby comes to her.' },
+};
+const SIGNATURE = {};
+for (const [id, e] of Object.entries(data.E_ACTION)) {
+  if (e.startsWith('cast:')) SIGNATURE[id] = e.slice(5);
+  else if (E_SKILLS[e]) { SIGNATURE[id] = `e_${e}`; data.SKILLS[`e_${e}`] = E_SKILLS[e]; }
+}
+
+// The browser runs four waves, then the world's keeper, then elders for ever.
+for (const m of Object.values(data.MAPS)) {
+  const elders = m.filler.filter((id) => data.ENEMIES[`${id}_elder`]);
+  m.waves = [...m.waves, m.keeper, [`${elders[0]}_elder`, m.filler[0], m.filler[1]]];
+}
 
 // ---- Writing Luau ------------------------------------------------------------
 const COLOR_KEY = /(color|col|sig|skin|hair|top|bottom|sleeves|eye|brow|belt|buckle|sash|cape|collar|hood|uniform|cuff|tie|necktie|vest|headband|sandals|shoulders|mask|masklower|tendrils|claws|tentacles|streaks|spider|metalarm|floor|edge|sky|suncolor|fogcolor|hemisky|hemiground|lens|goggles|specs|tiespots|blindfold)$/i;
@@ -130,17 +154,15 @@ const HEADER = (what) => `--!strict
 const MODULES = {
   Skills: ['Every technique: nature, cost, cooldown, type and its numbers.', data.SKILLS],
   Styles: ['Every playable character: name, blurb, passives, pool, equipped slots, ultimate.', data.STYLES],
-  Enemies: ['Every enemy, including the generated character bosses (boss_<id>) and alphas (<id>_alpha).', data.ENEMIES],
+  Enemies: ['Every enemy, including the ten keepers and the generated elders (<id>_elder).', data.ENEMIES],
   Characters: ['How each character looks: palette and costume flags, keyed by style id.', data.CHARACTERS],
-  EnemyLooks: ['Costumes for the human-shaped enemies and every character boss.', data.ENEMY_LOOKS],
-  Maps: ['The nine worlds: name, lighting, spawn, waves (boss ladder included) and filler.', data.MAPS],
-  Arsenals: ['Switchable weapon and suit sets (Toji, Maki, Iron Man, ...).', data.ARSENALS],
+  EnemyLooks: ['Costumes for the human-shaped enemies and the visitors.', data.ENEMY_LOOKS],
+  Maps: ['The nine worlds: name, lighting, spawn, waves (keeper included) and filler.', data.MAPS],
   Rules: ['Small shared tables: the nature wheel, grades, tiers, signatures and worlds.', {
     MAX_SLOTS: data.MAX_SLOTS, BEATS: data.BEATS, NATURE: data.NATURE, GRADES: data.GRADES,
-    OUTPUT_TIERS: data.OUTPUT_TIERS, ARMY_TIERS: data.ARMY_TIERS, BOND_MAX: data.BOND_MAX,
-    E_ACTION: data.E_ACTION, WORLD_OF: data.WORLD_OF, WORLD_LABEL: data.WORLD_LABEL,
+    OUTPUT_TIERS: data.OUTPUT_TIERS, E_ACTION: data.E_ACTION, SIGNATURE,
+    WORLD_OF: data.WORLD_OF, WORLD_LABEL: data.WORLD_LABEL,
     MAP_IDS: data.MAP_IDS, PORTAL_COLOR: data.PORTAL_COLOR, BOSS_IDS: data.BOSS_IDS, ALPHA_IDS: data.ALPHA_IDS,
-    SYM_LINES: data.SYM_LINES, SYM_IDLE: data.SYM_IDLE, WEB_SLINGERS: data.WEB_SLINGERS,
   }],
 };
 
@@ -150,4 +172,4 @@ for (const [name, [what, value]] of Object.entries(MODULES)) {
 }
 const count = (o) => Object.keys(o).length;
 console.log(`Exported to ${OUT.startsWith(ROOT) ? OUT.slice(ROOT.length + 1) : OUT}: ${count(data.STYLES)} characters, ${count(data.SKILLS)} techniques, ` +
-  `${count(data.ENEMIES)} enemies (${data.BOSS_IDS.length} character bosses, ${data.ALPHA_IDS.length} alphas), ${data.MAP_IDS.length} worlds.`);
+  `${count(data.ENEMIES)} enemies (${data.BOSS_IDS.length} keepers, ${data.ALPHA_IDS.length} elders), ${data.MAP_IDS.length} worlds.`);

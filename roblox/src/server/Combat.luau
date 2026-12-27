@@ -25,8 +25,9 @@ export type Buff = {
 	costMul: number,
 	regen: number,
 	leech: number,
-	chain: { power: number, radius: number, every: number }?,
-	chainNext: number,
+	aura: { power: number, radius: number, every: number }?,
+	auraNext: number,
+	nature: string,
 }
 
 export type Minion = { untilT: number, power: number, every: number, next: number, radius: number, color: number }
@@ -38,15 +39,14 @@ export type Domain = {
 	power: number,
 	tick: number,
 	next: number,
-	stun: boolean,
 	nature: string,
+	onHit: Rules.OnHit?,
+	heal: number,
 }
 
 export type PState = {
 	player: Player,
 	style: string?,
-	baseStyle: string?, -- what a transform reverts to
-	transformUntil: number?,
 	slots: { string },
 	learned: { [string]: boolean },
 	se: number,
@@ -59,9 +59,7 @@ export type PState = {
 	shieldUntil: number,
 	shieldReflect: number,
 	evadeUntil: number,
-	infinity: boolean,
 	decoy: boolean,
-	flashRamp: number,
 	minions: { Minion },
 	domain: Domain?,
 	kills: number,
@@ -71,27 +69,12 @@ export type PState = {
 	invulnUntil: number,
 	chargeStart: number?,
 	output: { dmg: number, cost: number, name: string, tier: number }?,
-	-- Weapon and suit sets, and the rewind history (oldest first).
-	weapon: string?,
+	-- Where they were and how they were, for Rewind (oldest first).
 	history: { Rules.Snapshot },
 	historyNext: number,
-	-- R: tendrils, limbs and webbing on their own.
-	autoAttack: boolean,
-	limbCd: { number },
-	webCd: number,
-	-- The symbiote: its own health, its hunger, and how well it holds on.
-	suitHp: number?,
-	suitBroken: boolean,
-	suitHurtAt: number,
-	hunger: number,
-	bond: number,
-	feeding: boolean,
-	feedTry: number,
-	symChat: number,
-	symbioteCd: number,
-	looseSuit: { untilT: number, host: string, at: Vector3, part: BasePart }?,
-	-- A character with a takeover (the Vessel) gets one save per life.
-	takeoverUsed: boolean,
+	-- A second blow that follows each technique, and the ascension's clock.
+	echoUntil: number,
+	echoMul: number,
 }
 
 export type Enemy = {
@@ -107,17 +90,14 @@ export type Enemy = {
 	dead: boolean,
 	nextAttack: number,
 	nextShot: number,
-	nextSummon: number,
-	-- A charger's telegraphed lunge: plant, flare, go.
+	-- What it is in the middle of: idle, windup (warned and coming), lunge.
 	state: string,
 	stateUntil: number,
 	lungeDir: Vector3?,
 	lungeHit: boolean,
 	nextCharge: number,
-	nextAura: number,
-	-- Worn by Kenjaku's Body Swap: it fights for its wearer until this runs out.
-	allyOf: PState?,
-	allyUntil: number,
+	nextNova: number,
+	nextMove: number, -- a keeper's next big attack
 }
 
 local Combat = {}
@@ -172,9 +152,7 @@ function Combat.newState(player: Player): PState
 		shieldUntil = 0,
 		shieldReflect = 0,
 		evadeUntil = 0,
-		infinity = false,
 		decoy = false,
-		flashRamp = 0,
 		minions = {},
 		domain = nil,
 		kills = 0,
@@ -183,23 +161,10 @@ function Combat.newState(player: Player): PState
 		invulnUntil = 0,
 		chargeStart = nil,
 		output = nil,
-		weapon = nil,
 		history = {},
 		historyNext = 0,
-		autoAttack = false,
-		limbCd = {},
-		webCd = 0,
-		suitHp = nil,
-		suitBroken = false,
-		suitHurtAt = -99,
-		hunger = 100,
-		bond = RulesData.BOND_MAX,
-		feeding = false,
-		feedTry = 0,
-		symChat = 14,
-		symbioteCd = 0,
-		looseSuit = nil,
-		takeoverUsed = false,
+		echoUntil = 0,
+		echoMul = 0,
 	}
 	Combat.states[player] = ps
 	return ps
@@ -212,17 +177,6 @@ function Combat.publish(ps: PState)
 	p:SetAttribute("MaxSE", if ps.maxSe == math.huge then -1 else ps.maxSe)
 	p:SetAttribute("Style", ps.style)
 	p:SetAttribute("Slots", table.concat(ps.slots, ","))
-	p:SetAttribute("Infinity", ps.infinity)
-	local st = ps.style and Styles[ps.style]
-	local sym = st and st.symbiote
-	p:SetAttribute("SuitMax", if sym then sym.suit else nil)
-	p:SetAttribute("Suit", if sym then math.floor(ps.suitHp or sym.suit) else nil)
-	p:SetAttribute("Hunger", if sym and sym.hunger then math.floor(ps.hunger) else nil)
-	p:SetAttribute("Bond", if sym then math.floor(ps.bond) else nil)
-	p:SetAttribute("Output", if ps.output then ps.output.name else nil)
-	p:SetAttribute("Weapon", ps.weapon)
-	p:SetAttribute("Auto", ps.autoAttack)
-	p:SetAttribute("LooseSuit", ps.looseSuit ~= nil)
 	local learned = {}
 	for id in ps.learned do
 		table.insert(learned, id)
@@ -236,11 +190,6 @@ function Combat.buffActive(ps: PState?): Buff?
 		return ps.buff
 	end
 	return nil
-end
-
---- A craft ten metres up is out of reach of fists, blades and tendrils.
-function Combat.groundReachable(e: Enemy, from: Vector3): boolean
-	return not (e.t.visitor and e.root.Position.Y - from.Y > 4 * STUDS)
 end
 
 --- Every live enemy whose root is within `radius` studs of `pos`.
@@ -295,8 +244,6 @@ function Combat.hitEnemy(e: Enemy, power: number, nature: string, from: Vector3?
 	end
 	local o: Rules.OnHit = onHit or {}
 	local buff = Combat.buffActive(by)
-	local style = by and by.style and Styles[by.style]
-	local hungerMul = if style and style.symbiote and style.symbiote.hunger then Rules.hungerMul(nil) else 1
 	local dmg, eff = rules:damageToEnemy({
 		power = power,
 		nature = nature,
@@ -305,7 +252,6 @@ function Combat.hitEnemy(e: Enemy, power: number, nature: string, from: Vector3?
 		armor = e.t.armor,
 		ignoreDef = o.ignoreDef,
 		buffMul = if buff then buff.dmgMul else 1,
-		hungerMul = hungerMul,
 		roll = math.random(),
 	})
 	e.hum.Health = math.max(0, e.hum.Health - dmg)
@@ -359,15 +305,9 @@ function Combat.hitEnemy(e: Enemy, power: number, nature: string, from: Vector3?
 	end
 end
 
---- Set by Symbiote: what a hit does to the bond, and whether the suit panics.
-Combat.afterHurt = function(_ps: PState, _dmg: number, _nature: string) end
---- Set by init: a style with a takeover (the Vessel) is saved once per life.
-Combat.onLethal = function(_ps: PState): boolean
-	return false
-end
 Combat.lastHitBy = {} :: { [Player]: string }
 
---- hurtPlayer: Infinity, evasion, shields and decoys first, then the hit.
+--- hurtPlayer: evasion, shields and decoys first, then the hit.
 function Combat.hurtPlayer(ps: PState, atk: number, nature: string, from: Enemy?)
 	local hum = Combat.humanoidOf(ps.player)
 	local root = Combat.rootOf(ps.player)
@@ -378,99 +318,35 @@ function Combat.hurtPlayer(ps: PState, atk: number, nature: string, from: Enemy?
 	local function say(text: string)
 		Combat.fx("number", { at = root.Position + Vector3.new(0, 3, 0), text = text, tone = "heal" })
 	end
-	if ps.infinity then
-		return say("INFINITY")
-	end
 	if now < ps.invulnUntil then
 		return say("DODGED")
 	end
 	if now < ps.evadeUntil then
-		return say("SPIDER-SENSE")
+		return say("MISSED")
 	end
 	if ps.shield > 0 and now < ps.shieldUntil then
 		ps.shield -= 1
 		say("BLOCKED")
 		if ps.shieldReflect > 0 and from and not from.dead then
-			Combat.hitEnemy(from, ps.shieldReflect, "lightning", root.Position, { paralyze = 1.5, knock = 8 }, ps)
+			Combat.hitEnemy(from, ps.shieldReflect, "physical", root.Position, { knock = 8 }, ps)
 		end
 		return
 	end
 	if ps.decoy then
 		ps.decoy = false
-		return say("CLONE!")
+		return say("DECOY!")
 	end
 	local dmg = rules:damageToPlayer(atk, nature, Config.PLAYER_NATURE, math.random())
-	-- The symbiote takes its share first, out of its own health.
-	local st = ps.style and Styles[ps.style]
-	local sym = st and st.symbiote
-	if sym then
-		ps.suitHurtAt = now
-		ps.suitHp = ps.suitHp or sym.suit
-		local eaten, through = Rules.suitAbsorb(dmg, sym.absorb, ps.suitHp :: number, ps.suitBroken)
-		if eaten > 0 then
-			ps.suitHp = (ps.suitHp :: number) - eaten
-			dmg = through
-			Combat.fx("number", { at = root.Position + Vector3.new(2, 3.5, 0), text = "-" .. eaten, tone = "nve" })
-		end
-		if (ps.suitHp :: number) <= 0 and not ps.suitBroken then
-			ps.suitBroken = true
-			Combat.fx("banner", { text = "SUIT TORN", color = 0xc0294a })
-			Combat.notice(
-				ps.player,
-				"The symbiote is torn open. It stops covering you until it knits back together.",
-				"gold"
-			)
-		end
-	end
 	if from then
 		Combat.lastHitBy[ps.player] = from.t.name
 	end
-	if hum.Health - dmg <= 0 and Combat.onLethal(ps) then
-		return
-	end
 	hum.Health = math.max(0, hum.Health - dmg)
 	Combat.fx("number", { at = root.Position + Vector3.new(0, 3, 0), text = tostring(dmg), tone = "hurt" })
-	Combat.afterHurt(ps, dmg, nature)
-end
-
-export type Worn = {
-	model: Model,
-	hum: Humanoid,
-	root: BasePart,
-	owner: PState,
-	untilT: number,
-	next: number,
-	power: number,
-	nature: string,
-}
---- Bodies taken by Body Swap: out of the fight's enemy list, fighting for
---- their wearer until the time runs out.
-Combat.worn = {} :: { Worn }
-
-local function stepWorn(now: number)
-	for i = #Combat.worn, 1, -1 do
-		local w = Combat.worn[i]
-		if now >= w.untilT or w.hum.Health <= 0 or not w.model.Parent then
-			table.remove(Combat.worn, i)
-			Combat.fx("burst", { at = w.root.Position, color = 0xb06cff, count = 16 })
-			w.model:Destroy()
-			continue
-		end
-		local e = Combat.nearestEnemy(w.root.Position, 60 * STUDS)
-		if e then
-			w.hum:MoveTo(e.root.Position)
-			if now >= w.next and (e.root.Position - w.root.Position).Magnitude < 4 * STUDS then
-				w.next = now + 0.9
-				Combat.hitEnemy(e, w.power, w.nature, w.root.Position, { knock = 6 }, w.owner)
-			end
-		end
-	end
 end
 
 --- Status effects, regen, buffs and anything else that runs on the clock.
 function Combat.step(dt: number)
 	local now = Combat.now()
-	stepWorn(now)
 	for _, e in table.clone(Combat.enemies) do
 		if not e.dead then
 			local dot = Rules.tickStatuses(e.status, e.clock, dt, e.hum.MaxHealth)
@@ -490,7 +366,7 @@ function Combat.step(dt: number)
 		if not hum or not root or hum.Health <= 0 then
 			continue
 		end
-		-- Reverse Time's memory: a snapshot every half second, twelve seconds deep.
+		-- Rewind's memory: a snapshot every half second, twelve seconds deep.
 		if now >= ps.historyNext then
 			ps.historyNext = now + 0.5
 			local p = root.Position
@@ -506,15 +382,11 @@ function Combat.step(dt: number)
 		hum.WalkSpeed = Config.WALK_SPEED * (if buff then buff.speedMul else 1)
 		if buff then
 			hum.Health = math.min(hum.MaxHealth, hum.Health + buff.regen * dt)
-			if buff.chain and now >= buff.chainNext then
-				buff.chainNext = now + buff.chain.every
-				local e = Combat.nearestEnemy(root.Position, buff.chain.radius * STUDS)
-				if e then
-					Combat.fx(
-						"beam",
-						{ from = root.Position, to = e.root.Position, color = 0xffd54a, width = 0.6, life = 0.2 }
-					)
-					Combat.hitEnemy(e, buff.chain.power, "lightning", root.Position, { knock = 4 }, ps)
+			local aura = buff.aura
+			if aura and now >= buff.auraNext then
+				buff.auraNext = now + aura.every
+				for _, e in Combat.enemiesNear(root.Position, aura.radius * STUDS) do
+					Combat.hitEnemy(e, aura.power, buff.nature, root.Position, { knock = 2 }, ps)
 				end
 			end
 		end
@@ -538,32 +410,23 @@ function Combat.step(dt: number)
 				end
 			end
 		end
-		-- A domain: everything inside takes the sure hit on every tick.
+		-- An ultimate's own ground: everything inside is hit on every tick.
 		local d = ps.domain
 		if d then
 			if now >= d.untilT then
 				ps.domain = nil
 			elseif now >= d.next then
 				d.next = now + d.tick
+				hum.Health = math.min(hum.MaxHealth, hum.Health + d.heal)
 				for _, e in Combat.enemiesNear(d.centre, d.radius) do
-					if d.stun then
-						e.status.stun = math.max(e.status.stun or 0, d.tick + 0.1)
-					end
-					Combat.hitEnemy(e, d.power, d.nature, nil, { ignoreDef = true }, ps)
+					e.status.slow = math.max(e.status.slow or 0, d.tick + 0.1)
+					Combat.hitEnemy(e, d.power, d.nature, nil, d.onHit, ps)
 				end
 			end
-		end
-		-- A transformation with a clock runs out.
-		if ps.transformUntil and now >= ps.transformUntil then
-			ps.transformUntil = nil
-			Combat.revert(ps)
 		end
 		Combat.publish(ps)
 	end
 end
-
--- Set by init once Looks is loaded, so transforms can change the body.
-Combat.revert = function(_ps: PState) end
 
 --- The technique behind a slot or the ultimate, or nil.
 function Combat.skillFor(ps: PState, which: number | string): (string?, any)

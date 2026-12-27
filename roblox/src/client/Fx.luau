@@ -127,6 +127,26 @@ handlers.ring = function(d)
 	end
 end
 
+-- Ground that stays: a pool, a net, a patch of brambles.
+handlers.zone = function(d)
+	local cf = CFrame.new(d.at * Vector3.new(1, 0, 1) + Vector3.new(0, 0.25, 0)) * CFrame.Angles(0, 0, math.pi / 2)
+	local p = part(Enum.PartType.Cylinder, Vector3.new(0.3, d.radius * 2, d.radius * 2), cf, d.color, 0.55)
+	task.delay(d.duration, function()
+		fade(p, 0.4)
+	end)
+end
+
+-- Where a blow is about to land. It fills as the time runs out: be elsewhere.
+handlers.tell = function(d)
+	local cf = CFrame.new(d.at * Vector3.new(1, 0, 1) + Vector3.new(0, 0.3, 0)) * CFrame.Angles(0, 0, math.pi / 2)
+	local size = Vector3.new(0.3, d.radius * 2, d.radius * 2)
+	local rim = part(Enum.PartType.Cylinder, size, cf, 0xff4a4a, 0.75)
+	local fill = part(Enum.PartType.Cylinder, Vector3.new(0.4, 1, 1), cf, 0xff4a4a, 0.4)
+	TweenService:Create(fill, TweenInfo.new(d.time, Enum.EasingStyle.Linear), { Size = size }):Play()
+	Debris:AddItem(rim, d.time)
+	Debris:AddItem(fill, d.time)
+end
+
 handlers.beam = function(d)
 	local length = (d.to - d.from).Magnitude
 	local cf = CFrame.lookAt(d.from:Lerp(d.to, 0.5), d.to) * CFrame.Angles(0, math.pi / 2, 0)

@@ -13,12 +13,18 @@ local Signature = require("../src/shared/Signature")
 
 -- Keep in step with the handlers table in src/server/Abilities.luau.
 local PORTED = {
-	projectile = true,
+	shot = true,
 	melee = true,
+	cone = true,
 	dash = true,
+	slam = true,
+	nova = true,
 	beam = true,
-	trap = true,
-	pull = true,
+	sweep = true,
+	zone = true,
+	rain = true,
+	spikes = true,
+	chain = true,
 	yank = true,
 	teleport = true,
 	buff = true,
@@ -26,11 +32,16 @@ local PORTED = {
 	shield = true,
 	evade = true,
 	freeze = true,
-	clones = true,
-	domain = true,
-	toggle = true,
+	rewind = true,
+	orbit = true,
+	mark = true,
+	lift = true,
+	echo = true,
+	beat = true,
+	rose = true,
+	summon = true,
+	sanctum = true,
 }
-local NOT_YET = { self = true, rewind = true, switch = true, possess = true, devour = true }
 
 local function count(t: { [any]: any }): number
 	local n = 0
@@ -43,11 +54,11 @@ end
 print("Data")
 
 H.test("the whole roster came across", function()
-	H.eq(count(Styles), 54, "characters")
-	H.eq(count(Skills), 336, "techniques")
-	H.eq(count(Enemies), 126, "enemies")
+	H.eq(count(Styles), 20, "characters")
+	H.eq(count(Skills), 145, "techniques")
+	H.eq(count(Enemies), 42, "enemies")
 	H.eq(count(Maps), 9, "worlds")
-	H.eq(#RulesData.BOSS_IDS, 54, "a boss for every character")
+	H.eq(#RulesData.BOSS_IDS, 11, "ten keepers' fights, and the pair is two")
 end)
 
 H.test("every technique a character carries exists", function()
@@ -67,11 +78,8 @@ H.test("every technique a character carries exists", function()
 		if u.skill and not Skills[u.skill] then
 			table.insert(missing, id .. "/ult:" .. u.skill)
 		end
-		if not u.skill and u.kind ~= "transform" and u.kind ~= "mahoraga" then
+		if not u.skill and u.kind ~= "ascension" then
 			table.insert(missing, id .. "/ult has neither a skill nor a known kind")
-		end
-		if u.kind == "transform" and not Styles[u.into] then
-			table.insert(missing, id .. "/transforms into " .. tostring(u.into))
 		end
 	end
 	H.eq(table.concat(missing, ", "), "", "missing")
@@ -101,27 +109,30 @@ H.test("every wave and every drop resolves", function()
 	end
 end)
 
-H.test("every technique type is either ported or known not to be", function()
+H.test("every technique type has a handler", function()
 	local unknown = {}
 	for id, s in Skills do
-		if not PORTED[s.type] and not NOT_YET[s.type] then
+		if not PORTED[s.type] then
 			table.insert(unknown, id .. ":" .. s.type)
 		end
 	end
 	H.eq(table.concat(unknown, ", "), "", "unhandled types")
 end)
 
-H.test("every equipped slot and ultimate on the roster is castable", function()
-	local blocked = {}
-	for id, st in Styles do
-		for _, k in st.slots do
-			if not PORTED[Skills[k].type] then
-				table.insert(blocked, id .. "/" .. k .. " (" .. Skills[k].type .. ")")
-			end
+H.test("every world ends its waves with its keeper", function()
+	for id, m in Maps do
+		for _, k in m.keeper do
+			assert(Enemies[k] and Enemies[k].boss, id .. " has no keeper called " .. k)
+			assert(table.find(m.waves[#m.waves - 1], k), id .. " never sends " .. k)
 		end
 	end
-	-- Reported, not failed: these are the known gaps the README lists.
-	print("       equipped but not yet castable: " .. (if #blocked == 0 then "none" else table.concat(blocked, ", ")))
+end)
+
+H.test("everyone has something on E", function()
+	for id in Styles do
+		local e = RulesData.E_ACTION[id]
+		assert(e == "swing" or e == "fly" or Signature[id], id .. " has nothing on E")
+	end
 end)
 
 H.test("signature casts name real techniques in that character's pool", function()

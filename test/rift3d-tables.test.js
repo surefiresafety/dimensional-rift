@@ -25,7 +25,7 @@ function duplicates(keys) {
   return [...dupes];
 }
 
-for (const table of ['SKILLS', 'STYLES', 'ENEMIES', 'CHARACTERS', 'MAPS', 'ARSENALS']) {
+for (const table of ['SKILLS', 'STYLES', 'ENEMIES', 'CHARACTERS', 'MAPS']) {
   test(`rift3d: ${table} has no duplicate keys`, () => {
     const keys = tableKeys(table);
     assert.ok(keys.length > 0, `${table} parsed as empty`);
@@ -39,7 +39,7 @@ test('rift3d: every technique a character equips exists', () => {
   const styles = html.slice(stylesStart, html.indexOf('\n};', stylesStart));
   const missing = [];
   // pool: [...] / slots: [...] / ultimate: { skill: '...' }
-  for (const m of styles.matchAll(/\b(pool|slots):\s*\[([^\]]*)\]/g)) {
+  for (const m of styles.matchAll(/\b(pool:\s*|slots:\s*|kit\()\[([^\]]*)\]/g)) {
     for (const q of m[2].matchAll(/'([\w$]+)'/g)) if (!skills.has(q[1])) missing.push(q[1]);
   }
   for (const m of styles.matchAll(/ultimate:\s*\{\s*skill:\s*'([\w$]+)'/g)) if (!skills.has(m[1])) missing.push(m[1]);

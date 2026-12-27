@@ -1,7 +1,7 @@
 {
   "name": "dimensional-rift",
   "version": "0.1.0",
-  "description": "Multiverse turn-based RPG prototype: Naruto chakra natures, JJK cursed techniques, Spider-Man crowd control.",
+  "description": "Dimensional Rift: an original 3D browser action game, its Roblox port, and the turn-based prototype it grew from.",
   "type": "module",
   "private": true,
   "scripts": {

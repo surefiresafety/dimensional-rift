@@ -1,5 +1,5 @@
 --!strict
--- Select Character: every fighter as a card, filtered by universe and searched
+-- Select Character: every fighter as a card, filtered by home and searched
 -- by name or technique, the same way the web build's screen works.
 
 local Players = game:GetService("Players")
@@ -28,11 +28,8 @@ local query = ""
 
 local WORLDS = {
 	{ "all", "All" },
-	{ "naruto", RulesData.WORLD_LABEL.naruto },
-	{ "jjk", RulesData.WORLD_LABEL.jjk },
-	{ "marvel", RulesData.WORLD_LABEL.marvel },
-	{ "dojo", RulesData.WORLD_LABEL.dojo },
-	{ "other", RulesData.WORLD_LABEL.other },
+	{ "city", RulesData.WORLD_LABEL.city },
+	{ "monastery", RulesData.WORLD_LABEL.monastery },
 }
 
 local function refilter()

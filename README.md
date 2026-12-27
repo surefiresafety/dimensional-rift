@@ -33,7 +33,7 @@ Controls: **Arrows / WASD** move · **Space / Enter / E** interact · **Tab** sk
 | `unreal/` | UE5 C++ module: character, web-swing movement component, 4-slot ability manager, Spirit Energy, nature-weakness damage, Spider-Sense; cel-shade + outline HLSL; rendering config. |
 | `unity/` | HDRP port of the web swing and ability loadout (C#). |
 | `roblox/` | The Roblox rebuild: a Rojo project with the 3D build's data exported to Luau, the combat rules ported and tested under Lune, and a playable first slice (select, waves, 16 technique types, HUD, web-swing). See `roblox/README.md`. |
-| `web3d/rift3d.html` | Playable 3D browser build (Three.js): cel-shaded city, physics web-swinging, real-time combat with Spider-Sense, 4-slot loadout, extraction waves. Open it via `npm start` at `/web3d/rift3d.html`. |
+| `web3d/rift3d.html` | Playable 3D browser game (Three.js), with an original cast: 20 fighters, combos with block and parry, ten keepers across nine worlds, a tutorial, story, daily jobs and outfits. Keyboard, touch or gamepad. Open it via `npm start` at `/web3d/rift3d.html`. |
 | `docs/TUTORIAL_SCRIPT.md` | The minute-by-minute opening (0–15 min) as implemented. |
 | `tools/export-rpgmaker.js` | Converts skills, summons, enemies and the element chart into RPG Maker MZ data shapes. |
 | `test/` | Engine tests, including a 50-seed replay of the tutorial fight. |

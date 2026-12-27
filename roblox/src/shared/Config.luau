@@ -17,7 +17,7 @@ Config.SE_REGEN_DELAY = 2.5 -- seconds after spending before it starts to come b
 Config.WALK_SPEED = 22
 
 -- Which world the server opens on, and how it runs waves.
-Config.START_MAP = "times_square"
+Config.START_MAP = "crossways"
 Config.WAVE_BREAK = 4 -- seconds between waves
 Config.SPAWN_RING = 40 -- units from the world's portal centre that enemies arrive at
 Config.MAX_ENEMIES = 24 -- a hard ceiling so summons cannot flood the server

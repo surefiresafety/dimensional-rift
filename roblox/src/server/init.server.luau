@@ -45,38 +45,14 @@ local function applyStyle(ps: Combat.PState, styleId: string, keepHealth: boolea
 	local newHum = Combat.humanoidOf(ps.player)
 	local root = Combat.rootOf(ps.player)
 	if newHum then
-		newHum.MaxHealth = Config.PLAYER_MAX_HP
-		newHum.Health = hp or Config.PLAYER_MAX_HP
+		newHum.MaxHealth = st.hp or Config.PLAYER_MAX_HP
+		newHum.Health = hp or newHum.MaxHealth
 		newHum.WalkSpeed = Config.WALK_SPEED
 	end
 	if root and not keepHealth then
 		root.CFrame = CFrame.new(World.spawnPoint())
 	end
 	Combat.publish(ps)
-end
-
--- Transform ultimates (Blackmaw, Antidote, Akuro) borrow another style's body
--- and kit, and give it back.
-local function transform(ps: Combat.PState, into: string?)
-	local root = Combat.rootOf(ps.player)
-	local where = root and root.CFrame
-	if into then
-		ps.baseStyle = ps.baseStyle or ps.style
-		applyStyle(ps, into, true)
-		Combat.fx("banner", { text = string.upper(Styles[into].name), color = 0xffffff })
-	elseif ps.baseStyle then
-		local back = ps.baseStyle
-		ps.baseStyle = nil
-		applyStyle(ps, back, true)
-	end
-	local newRoot = Combat.rootOf(ps.player)
-	if newRoot and where then
-		newRoot.CFrame = where
-	end
-end
-Abilities.setTransform(transform)
-Combat.revert = function(ps)
-	transform(ps, nil)
 end
 
 Players.PlayerAdded:Connect(function(player)
@@ -88,7 +64,6 @@ Players.PlayerAdded:Connect(function(player)
 			task.delay(4, function()
 				local ps = Combat.states[player]
 				if ps and ps.style and player.Parent then
-					ps.baseStyle = nil
 					ps.buff, ps.domain, ps.minions = nil, nil, {}
 					applyStyle(ps, ps.style)
 				end
@@ -106,7 +81,6 @@ SelectStyle.OnServerEvent:Connect(function(player, styleId)
 	if not ps or type(styleId) ~= "string" or not Styles[styleId] then
 		return
 	end
-	ps.baseStyle = nil
 	applyStyle(ps, styleId)
 	if not Waves.running then
 		Waves.start(Config.START_MAP)

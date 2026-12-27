@@ -1,12 +1,8 @@
 --!strict
 -- Every technique type, resolved on the server. Each handler is the web
--- build's castSkill branch for that type, with distances scaled to studs.
---
--- Ported: projectile, melee, dash, beam, trap, pull, yank, teleport, buff,
--- heal, shield, evade, freeze, clones, domain, toggle, and the transform and
--- Mahoraga ultimates. That is 272 of the 280 techniques.
--- Not yet: self (decoy), rewind, switch (weapon/suit sets), possess, devour.
--- Casting one of those refunds it and says so.
+-- build's version of that type with distances scaled to studs. What moves on
+-- screen in the browser (petals falling, a beam turning) is timed here and
+-- drawn by the client's Fx.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -56,79 +52,174 @@ local function onHitOf(s: any, extra: Rules.OnHit?): Rules.OnHit
 	return o
 end
 
---- The multiplier a technique earns against a target already carrying the
---- status it is built to exploit (Web Swing Kick on something webbed).
-local function bonus(s: any, e: Combat.Enemy): number
-	if s.bonusStatus and e.status[s.bonusStatus] then
-		return s.bonusMul or 1
-	end
-	return 1
-end
-
 local function hit(c: Ctx, e: Combat.Enemy, power: number, from: Vector3?, extra: Rules.OnHit?)
 	Combat.hitEnemy(e, power, c.s.nature, from or c.root.Position, onHitOf(c.s, extra), c.ps)
 end
 
-local function crit(c: Ctx, e: Combat.Enemy, power: number): number
-	local mul, ramp, landed = Rules.rollCrit(c.s.crit, c.ps.flashRamp, math.random())
-	c.ps.flashRamp = ramp
-	if landed then
-		Combat.fx("banner", { text = c.s.crit.tag or "BLACK FLASH", color = c.s.crit.color or 0xff2d55 })
-		Combat.fx("burst", { at = e.root.Position, color = c.s.crit.color or 0xff2d55, count = 24 })
+local function alive(c: Ctx): boolean
+	return c.hum.Health > 0 and c.root.Parent ~= nil
+end
+
+--- Runs `fn` `times` times, `every` seconds apart, for as long as the caster
+--- is standing. The first run is immediate.
+local function pulse(c: Ctx, times: number, every: number, fn: (number) -> ())
+	task.spawn(function()
+		for i = 1, times do
+			if not alive(c) then
+				return
+			end
+			fn(i)
+			task.wait(every)
+		end
+	end)
+end
+
+local function hitArea(c: Ctx, at: Vector3, radius: number, power: number, extra: Rules.OnHit?)
+	for _, e in Combat.enemiesNear(at, radius) do
+		hit(c, e, power, at, extra)
 	end
-	return power * mul
+end
+
+local function blast(c: Ctx, at: Vector3, radius: number, power: number)
+	Combat.fx("ring", { at = at, radius = radius, color = colorOf(c.s) })
+	Combat.fx("burst", { at = at, color = colorOf(c.s), count = 14 })
+	hitArea(c, at, radius, power, { knock = if c.s.onHit then c.s.onHit.knock or 12 else 12 })
+end
+
+local function turned(v: Vector3, angle: number): Vector3
+	return CFrame.fromAxisAngle(Vector3.yAxis, angle) * v
+end
+
+--- Where an aimed area lands: on the enemy you are looking at, else out ahead.
+local function aimSpot(c: Ctx, range: number): Vector3
+	local best, score = nil, 0.55
+	for _, e in Combat.enemiesNear(c.root.Position, (range + 3) * STUDS) do
+		local to = (e.root.Position - c.root.Position) * Vector3.new(1, 0, 1)
+		local k = if to.Magnitude < 2 * STUDS then 1 else to.Unit:Dot(c.flat)
+		if k > score then
+			best, score = e, k
+		end
+	end
+	return if best then best.root.Position else c.root.Position + c.flat * range * STUDS * 0.8
+end
+
+--- A patch of ground that does something to whoever stands on it.
+local function dropZone(c: Ctx, at: Vector3, z: any)
+	local radius = z.radius * STUDS
+	local tick = z.tick or 0.5
+	Combat.fx("zone", { at = at, radius = radius, color = colorOf(c.s), duration = z.duration })
+	pulse(c, math.max(1, math.floor(z.duration / tick)), tick, function()
+		if z.heal and (c.root.Position - at).Magnitude < radius then
+			c.hum.Health = math.min(c.hum.MaxHealth, c.hum.Health + z.heal)
+		end
+		if z.hide and (c.root.Position - at).Magnitude < radius then
+			c.ps.evadeUntil = math.max(c.ps.evadeUntil, Combat.now() + tick)
+		end
+		for _, e in Combat.enemiesNear(at, radius) do
+			if z.slow then
+				e.status.slow = math.max(e.status.slow or 0, tick + 0.3)
+			end
+			if z.pull and not e.t.boss then
+				local to = (at - e.root.Position) * Vector3.new(1, 0, 1)
+				local step = math.min(to.Magnitude, z.pull * tick * STUDS)
+				if step > 0.5 then
+					e.root.CFrame += to.Unit * step
+				end
+			end
+			if (z.power or 0) > 0 then
+				hit(c, e, z.power * c.B, nil)
+			end
+		end
+	end)
+	if z.burst then
+		task.delay(z.duration, function()
+			if alive(c) then
+				Combat.fx("ring", { at = at, radius = radius * 1.2, color = colorOf(c.s) })
+				hitArea(c, at, radius, z.burst * c.B, { knock = 16 })
+			end
+		end)
+	end
 end
 
 local handlers: { [string]: (Ctx) -> boolean? } = {}
 
-handlers.projectile = function(c)
+handlers.shot = function(c)
 	local s = c.s
-	Projectiles.fire({
-		pos = c.origin + c.dir * STUDS,
-		vel = c.dir * s.speed * STUDS,
-		radius = s.radius * STUDS,
-		gravity = 4 * STUDS,
-		life = 3,
-		hitsEnemies = true,
-		pierce = if s.pierce == true then 99 elseif type(s.pierce) == "number" then s.pierce else 0,
-		color = colorOf(s),
-		onHitEnemy = function(e, at)
-			if s.aoe then
-				Combat.fx("ring", { at = at, radius = s.aoe * STUDS, color = colorOf(s) })
-				for _, o in Combat.enemiesNear(at, s.aoe * STUDS) do
-					hit(c, o, s.power * c.B * bonus(s, o), at)
-				end
-			else
-				hit(c, e, s.power * c.B * bonus(s, e), at)
+	local n = s.count or 1
+	local spread = s.spread or 0
+	for i = 1, n do
+		local dir = c.dir
+		if spread > 6 then
+			dir = turned(c.flat, i / n * math.pi * 2)
+		elseif n > 1 then
+			dir = turned(c.dir, ((i - 1) / (n - 1) - 0.5) * spread)
+		end
+		if s.flat then
+			dir = (dir * Vector3.new(1, 0, 1)).Unit
+		elseif s.homing then
+			-- A seeking shot is simply sent at someone in front of you.
+			local list = Combat.enemiesNear(c.root.Position, 26 * STUDS)
+			local e = if #list > 0 then list[(i - 1) % #list + 1] else nil
+			if e then
+				dir = (e.root.Position - c.origin).Unit
 			end
-		end,
-	})
+		end
+		Projectiles.fire({
+			pos = c.origin + dir * STUDS,
+			vel = dir * s.speed * STUDS + (if s.arc then Vector3.new(0, 4 * STUDS, 0) else Vector3.zero),
+			radius = s.radius * STUDS,
+			gravity = if s.arc then 14 * STUDS else 0,
+			life = 2.6,
+			hitsEnemies = true,
+			pierce = if s.pierce then 99 else 0,
+			color = colorOf(s),
+			onHitEnemy = function(e, at)
+				if s.aoe then
+					Combat.fx("ring", { at = at, radius = s.aoe * STUDS, color = colorOf(s) })
+					hitArea(c, at, s.aoe * STUDS, s.power * c.B)
+				else
+					hit(c, e, s.power * c.B, at)
+				end
+				if s.linger then
+					dropZone(c, at, s.linger)
+				end
+			end,
+		})
+	end
 	return true
 end
 
 handlers.melee = function(c)
 	local s = c.s
 	local reach = s.range * STUDS
-	Combat.fx("slash", { at = c.origin + c.flat * STUDS * 1.4, dir = c.flat, reach = reach, color = colorOf(s) })
-	for _, e in table.clone(Combat.enemies) do
-		if e.dead then
-			continue
-		end
-		local to = (e.root.Position - c.root.Position) * Vector3.new(1, 0, 1)
-		local inReach = to.Magnitude <= reach + (e.t.size or 1) * STUDS
-		local inArc = s.arc == nil or to.Magnitude < 1e-3 or to.Unit:Dot(c.flat) > s.arc
-		if inReach and inArc then
-			local power = (s.power + (if s.percentMax then e.hum.MaxHealth * s.percentMax else 0)) * c.B * bonus(s, e)
-			if s.finisher then
-				power *= 1 + s.finisher * (1 - e.hum.Health / e.hum.MaxHealth)
+	pulse(c, s.hits or 1, 0.075, function()
+		Combat.fx(
+			"slash",
+			{ at = c.root.Position + c.flat * STUDS * 1.4, dir = c.flat, reach = reach, color = colorOf(s) }
+		)
+		for _, e in Combat.enemiesNear(c.root.Position, reach) do
+			local to = (e.root.Position - c.root.Position) * Vector3.new(1, 0, 1)
+			if to.Magnitude < 1.2 * STUDS or to.Unit:Dot(c.flat) >= s.arc then
+				hit(c, e, s.power * c.B)
 			end
-			hit(c, e, crit(c, e, power))
+		end
+	end)
+	return true
+end
+
+handlers.cone = function(c)
+	local s = c.s
+	Combat.fx("slash", { at = c.origin, dir = c.flat, reach = s.range * STUDS, color = colorOf(s) })
+	for _, e in Combat.enemiesNear(c.root.Position, s.range * STUDS) do
+		local to = (e.root.Position - c.root.Position) * Vector3.new(1, 0, 1)
+		if to.Magnitude < 1.4 * STUDS or to.Unit:Dot(c.flat) >= s.arc then
+			hit(c, e, s.power * c.B)
 		end
 	end
 	return true
 end
 
--- Walls stop a dash, a teleport, or a knocked-back body.
+-- Walls stop a dash or a teleport.
 local function clearPath(c: Ctx, from: Vector3, to: Vector3): Vector3
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
@@ -150,55 +241,203 @@ handlers.dash = function(c)
 	local s = c.s
 	local start = c.root.Position
 	local finish = clearPath(c, start, start + c.flat * s.range * STUDS)
+	c.ps.invulnUntil = math.max(c.ps.invulnUntil, Combat.now() + 0.34)
 	c.root.CFrame = CFrame.lookAt(finish, finish + c.flat)
 	Combat.fx("dash", { from = start, to = finish, color = colorOf(s) })
 	for _, e in table.clone(Combat.enemies) do
-		if not e.dead and Projectiles.segDistance(start, finish, e.root.Position) < (2 + (e.t.size or 1)) * STUDS then
-			hit(c, e, crit(c, e, s.power * c.B * bonus(s, e)), start)
+		if not e.dead and Projectiles.segDistance(start, finish, e.root.Position) < (1.9 + (e.t.size or 1)) * STUDS then
+			hit(c, e, s.power * c.B, start)
 		end
 	end
+	if s.trail then
+		for i = 1, 3 do
+			dropZone(c, start:Lerp(finish, i / 4), s.trail)
+		end
+	end
+	return true
+end
+
+handlers.slam = function(c)
+	local s = c.s
+	local start = c.root.Position
+	local spot = aimSpot(c, s.range)
+	local flat = (spot - start) * Vector3.new(1, 0, 1)
+	if flat.Magnitude > s.range * STUDS then
+		flat = flat.Unit * s.range * STUDS
+	end
+	local finish = clearPath(c, start, start + flat)
+	c.ps.invulnUntil = math.max(c.ps.invulnUntil, Combat.now() + 0.5)
+	c.root.AssemblyLinearVelocity = Vector3.new(0, 18 * STUDS, 0)
+	task.delay(0.4, function()
+		if alive(c) then
+			c.root.AssemblyLinearVelocity = Vector3.zero
+			c.root.CFrame = CFrame.lookAt(finish, finish + c.flat)
+			blast(c, finish, s.radius * STUDS, s.power * c.B)
+		end
+	end)
+	return true
+end
+
+handlers.nova = function(c)
+	local s = c.s
+	local n = s.rings or 1
+	task.delay(s.wind or 0, function()
+		pulse(c, n, s.every or 0.3, function(i)
+			local r = s.radius * STUDS * (if n > 1 and s.every then 0.45 + 0.55 * i / n else 1)
+			Combat.fx("ring", { at = c.root.Position, radius = r, color = colorOf(s) })
+			hitArea(c, c.root.Position, r, s.power * c.B)
+		end)
+	end)
 	return true
 end
 
 handlers.beam = function(c)
 	local s = c.s
-	local from = c.origin
-	local to = from + c.dir * s.range * STUDS
-	Combat.fx("beam", { from = from, to = to, color = colorOf(s), width = s.radius * STUDS, life = 0.45 })
-	for _, e in table.clone(Combat.enemies) do
-		if not e.dead and Projectiles.segDistance(from, to, e.root.Position) < (s.radius + (e.t.size or 1)) * STUDS then
-			hit(c, e, s.power * c.B * bonus(s, e), from)
+	local n = s.fan or 1
+	task.delay(s.wind or 0, function()
+		if not alive(c) then
+			return
 		end
-	end
-	return true
-end
-
-handlers.trap = function(c)
-	local s = c.s
-	local centre = c.root.Position + c.flat * (s.range or 0) * STUDS
-	Combat.fx("ring", { at = centre, radius = s.radius * STUDS, color = colorOf(s) })
-	for _, e in Combat.enemiesNear(centre, s.radius * STUDS) do
-		hit(c, e, s.power * c.B * bonus(s, e), centre)
-	end
-	return true
-end
-
-handlers.pull = function(c)
-	local s = c.s
-	local centre = c.origin + c.dir * s.range * STUDS
-	Combat.fx("ring", { at = centre, radius = s.radius * STUDS, color = colorOf(s), implode = true })
-	local caught = Combat.enemiesNear(centre, s.radius * STUDS)
-	for _, e in caught do
-		e.status.root = math.max(e.status.root or 0, s.duration or 0.9)
-	end
-	task.delay(s.duration or 0.9, function()
-		for _, e in caught do
-			if not e.dead then
-				e.root.CFrame = CFrame.new(centre:Lerp(e.root.Position, 0.35))
-				hit(c, e, s.power * c.B, nil)
+		local from = c.root.Position + Vector3.new(0, 1.5, 0)
+		for i = 1, n do
+			local dir = if n > 1 then turned(c.dir, ((i - 1) / (n - 1) - 0.5) * 0.7) else c.dir
+			local to = from + dir * s.range * STUDS
+			Combat.fx("beam", { from = from, to = to, color = colorOf(s), width = s.radius * STUDS, life = 0.45 })
+			for _, e in table.clone(Combat.enemies) do
+				if
+					not e.dead
+					and Projectiles.segDistance(from, to, e.root.Position) < (s.radius + (e.t.size or 1)) * STUDS
+				then
+					hit(c, e, s.power * c.B, from)
+				end
 			end
 		end
 	end)
+	return true
+end
+
+handlers.sweep = function(c)
+	local s = c.s
+	local steps = 8
+	local struck: { [any]: boolean } = {}
+	pulse(c, steps, s.over / steps, function(i)
+		local dir = turned(c.flat, s.arc * (0.5 - (i - 0.5) / steps))
+		local from = c.root.Position
+		local to = from + dir * s.range * STUDS
+		Combat.fx("beam", { from = from, to = to, color = colorOf(s), width = s.width * STUDS * 0.5, life = 0.2 })
+		for _, e in Combat.enemiesNear(from, s.range * STUDS) do
+			local way = (e.root.Position - from) * Vector3.new(1, 0, 1)
+			local inBeam = way.Magnitude < 2 * STUDS or way.Unit:Dot(dir) > math.cos(s.arc / steps)
+			if inBeam and not struck[e] then
+				struck[e] = true
+				hit(c, e, s.power * c.B, from)
+			end
+		end
+	end)
+	return true
+end
+
+handlers.zone = function(c)
+	dropZone(c, if c.s.at == "self" then c.root.Position else aimSpot(c, c.s.range), c.s)
+	return true
+end
+
+handlers.rain = function(c)
+	local s = c.s
+	local centre = aimSpot(c, s.range)
+	pulse(c, s.count, s.over / s.count, function(i)
+		local near = Combat.enemiesNear(centre, (s.radius + 2) * STUDS)
+		local at: Vector3
+		if #near > 0 and math.random() < 0.45 then
+			at = near[math.random(#near)].root.Position
+		else
+			local r = s.radius * STUDS * math.sqrt(math.random())
+			at = centre + Vector3.new(math.cos(i * 2.4) * r, 0, math.sin(i * 2.4) * r)
+		end
+		blast(c, at, (s.blast or 2.6) * STUDS, s.power * c.B)
+	end)
+	return true
+end
+
+handlers.spikes = function(c)
+	local s = c.s
+	local radius = s.radius * STUDS
+	local struck: { [any]: boolean } = {}
+	local base = c.root.Position
+	pulse(c, s.count, if s.circle then 0 else 0.05, function(i)
+		local at = if s.circle
+			then base + turned(c.flat, i / s.count * math.pi * 2) * s.range * STUDS
+			else base + c.flat * (1.5 + (s.range - 1.5) * i / s.count) * STUDS
+		Combat.fx("burst", { at = at, color = colorOf(s), count = 6 })
+		for _, e in Combat.enemiesNear(at, radius) do
+			if not struck[e] then
+				struck[e] = true
+				hit(c, e, s.power * c.B, at)
+			end
+		end
+	end)
+	if s.linger then
+		local z = table.clone(s.linger)
+		z.radius = z.radius or s.radius
+		dropZone(c, base + c.flat * s.range * 0.5 * STUDS, z)
+	end
+	return true
+end
+
+handlers.chain = function(c)
+	local s = c.s
+	local from = c.origin
+	local struck: { [any]: boolean } = {}
+	local reach = s.range * STUDS
+	for i = 1, s.jumps do
+		local best: Combat.Enemy?, bestD = nil, reach
+		for _, e in Combat.enemiesNear(from, reach) do
+			local d = (e.root.Position - from).Magnitude
+			if not struck[e] and d < bestD then
+				best, bestD = e, d
+			end
+		end
+		if not best then
+			return i > 1
+		end
+		struck[best] = true
+		local to = best.root.Position
+		Combat.fx("beam", { from = from, to = to, color = colorOf(s), width = 0.5, life = 0.3 })
+		hit(c, best, s.power * c.B, from)
+		from = to
+	end
+	return true
+end
+
+handlers.yank = function(c)
+	local s = c.s
+	local n = s.many or 1
+	local caught = {}
+	for _, e in Combat.enemiesNear(c.root.Position, s.range * STUDS) do
+		local to = (e.root.Position - c.root.Position) * Vector3.new(1, 0, 1)
+		if to.Magnitude < 3 * STUDS or to.Unit:Dot(c.flat) > (if n > 1 then 0.2 else 0.6) then
+			table.insert(caught, { e = e, d = to.Magnitude })
+		end
+	end
+	if #caught == 0 then
+		return false
+	end
+	table.sort(caught, function(a, b)
+		return a.d < b.d
+	end)
+	for i = 1, math.min(n, #caught) do
+		local e = caught[i].e
+		Combat.fx("beam", { from = c.origin, to = e.root.Position, color = colorOf(s), width = 0.4, life = 0.3 })
+		if not e.t.boss then
+			local side = turned(c.flat, (i - 1) * 0.5)
+			e.root.CFrame = CFrame.new(c.root.Position + side * 2.2 * STUDS)
+		end
+		e.status.root = math.max(e.status.root or 0, 0.6)
+		hit(c, e, s.power * c.B, nil)
+	end
+	if s.sweep and s.sweep > 0 then
+		hitArea(c, c.root.Position, s.sweep * STUDS, s.power * 0.6 * c.B, { knock = 14 })
+	end
 	return true
 end
 
@@ -220,57 +459,59 @@ local function aimed(c: Ctx, range: number): Combat.Enemy?
 	return best
 end
 
-handlers.yank = function(c)
-	local s = c.s
-	local e = aimed(c, s.range * STUDS)
-	if not e then
-		return false
-	end
-	Combat.fx("beam", { from = c.origin, to = e.root.Position, color = colorOf(s), width = 0.4, life = 0.3 })
-	e.root.CFrame = CFrame.new(c.root.Position + c.flat * 2.2 * STUDS)
-	e.status.root = math.max(e.status.root or 0, 0.6)
-	hit(c, e, s.power * c.B, c.root.Position)
-	return true
-end
-
 handlers.teleport = function(c)
 	local s = c.s
-	local e = aimed(c, s.range * STUDS)
-	if not e then
-		return false
-	end
 	local start = c.root.Position
-	local behind = e.root.Position - c.flat * 2 * STUDS
-	c.root.CFrame = CFrame.lookAt(behind, e.root.Position * Vector3.new(1, 0, 1) + Vector3.new(0, behind.Y, 0))
-	Combat.fx("dash", { from = start, to = behind, color = colorOf(s) })
-	hit(c, e, s.power * c.B, behind)
+	local e = if s.swap or s.behind or s.power then aimed(c, s.range * STUDS) else nil
+	local finish: Vector3
+	if e and s.swap and not e.t.boss then
+		finish = e.root.Position
+		e.root.CFrame = CFrame.new(start)
+	elseif e then
+		finish = e.root.Position + c.flat * (1.6 + (e.t.size or 1)) * STUDS
+	else
+		finish = clearPath(c, start, start + c.flat * s.range * STUDS)
+	end
+	local face = if e then e.root.Position * Vector3.new(1, 0, 1) + Vector3.new(0, finish.Y, 0) else finish + c.flat
+	c.root.CFrame = CFrame.lookAt(finish, if (face - finish).Magnitude > 0.1 then face else finish + c.flat)
+	c.ps.invulnUntil = math.max(c.ps.invulnUntil, Combat.now() + 0.3)
+	c.ps.decoy = c.ps.decoy or s.decoy == true
+	Combat.fx("dash", { from = start, to = finish, color = colorOf(s) })
+	if e and (s.power or 0) > 0 then
+		hit(c, e, s.power * c.B, finish)
+	end
 	return true
 end
 
 handlers.buff = function(c)
 	local s = c.s
-	local now = Combat.now()
 	c.ps.buff = {
-		untilT = now + s.duration * c.B,
+		untilT = Combat.now() + s.duration * c.B,
 		dmgMul = s.dmgMul or 1,
 		speedMul = s.speedMul or 1,
 		costMul = s.costMul or 1,
-		regen = s.regen or 6,
-		leech = if s.onHit then s.onHit.leech or 0 else 0,
-		chain = s.chain,
-		chainNext = 0,
+		regen = s.regen or 0,
+		leech = 0,
+		aura = s.aura,
+		auraNext = 0,
+		nature = s.nature,
 	}
-	if s.shield then
-		c.ps.shield = Rules.round(s.shield * c.B)
-		c.ps.shieldUntil = now + s.duration * c.B
-	end
 	Combat.fx("aura", { player = c.ps.player, color = colorOf(s), duration = s.duration * c.B })
 	return true
 end
 
 handlers.heal = function(c)
-	local amount = Rules.round(c.hum.MaxHealth * (c.s.percent or 0.3) * c.B)
+	if not c.s.refresh and c.hum.Health >= c.hum.MaxHealth then
+		return false
+	end
+	local amount = Rules.round(c.hum.MaxHealth * c.s.percent * c.B)
 	c.hum.Health = math.min(c.hum.MaxHealth, c.hum.Health + amount)
+	if c.s.refresh then
+		for key in table.clone(c.ps.cooldowns) do
+			c.ps.cooldowns[key] = nil
+			CooldownRemote:FireClient(c.ps.player, key, 0, 0)
+		end
+	end
 	Combat.fx("number", { at = c.root.Position + Vector3.new(0, 3, 0), text = "+" .. amount, tone = "heal" })
 	Combat.fx("ring", { at = c.root.Position, radius = 3 * STUDS, color = 0x56e39f })
 	return true
@@ -292,82 +533,157 @@ end
 
 handlers.evade = function(c)
 	c.ps.evadeUntil = Combat.now() + (c.s.duration or 3)
-	Combat.fx("aura", { player = c.ps.player, color = 0xb06cff, duration = c.s.duration or 3 })
+	Combat.fx("aura", { player = c.ps.player, color = colorOf(c.s), duration = c.s.duration or 3 })
 	return true
 end
 
 handlers.freeze = function(c)
 	local s = c.s
 	Combat.fx("flash", { color = 0x9fd6ff, duration = s.duration })
-	for _, e in table.clone(Combat.enemies) do
-		if not e.dead then
-			e.status.stun = math.max(e.status.stun or 0, s.duration + (s.hold or 0))
-			if s.power then
+	for _, e in Combat.enemies do
+		e.status.stun = math.max(e.status.stun or 0, s.duration * (if e.t.boss then 0.5 else 1))
+	end
+	return true
+end
+
+handlers.rewind = function(c)
+	local snap = Rules.rewindSnapshot(c.ps.history, Combat.now(), c.s.seconds)
+	if not snap then
+		return false
+	end
+	local start = c.root.Position
+	local to = Vector3.new(snap.x, snap.y, snap.z)
+	c.root.CFrame = CFrame.lookAt(to, to + c.flat)
+	c.hum.Health = math.max(c.hum.Health, snap.hp)
+	c.ps.invulnUntil = math.max(c.ps.invulnUntil, Combat.now() + 0.5)
+	table.clear(c.ps.history)
+	Combat.fx("dash", { from = start, to = to, color = colorOf(c.s) })
+	return true
+end
+
+handlers.orbit = function(c)
+	local s = c.s
+	Combat.fx("aura", { player = c.ps.player, color = colorOf(s), duration = s.duration })
+	pulse(c, math.floor(s.duration / 0.45), 0.45, function()
+		hitArea(c, c.root.Position, (s.radius + 0.5) * STUDS, s.power * c.B, { knock = 7 })
+	end)
+	return true
+end
+
+handlers.mark = function(c)
+	local s = c.s
+	local caught = Combat.enemiesNear(c.root.Position, s.range * STUDS)
+	if #caught == 0 then
+		return false
+	end
+	for _, e in caught do
+		Combat.fx("burst", { at = e.root.Position, color = colorOf(s), count = 6 })
+	end
+	task.delay(s.delay, function()
+		for _, e in caught do
+			if not e.dead then
+				Combat.fx("ring", { at = e.root.Position, radius = 2 * STUDS, color = colorOf(s) })
 				hit(c, e, s.power * c.B, nil)
 			end
 		end
-	end
+	end)
 	return true
 end
 
-handlers.clones = function(c)
+handlers.lift = function(c)
 	local s = c.s
-	local count = if s.army then 3 + math.random(0, 2) else (s.count or 2)
+	local caught = Combat.enemiesNear(c.root.Position, s.radius * STUDS)
+	if #caught == 0 then
+		return false
+	end
+	Combat.fx("ring", { at = c.root.Position, radius = s.radius * STUDS, color = colorOf(s) })
+	for _, e in caught do
+		e.status.root = math.max(e.status.root or 0, s.hold)
+		if not e.t.boss then
+			e.root:ApplyImpulse(Vector3.new(0, 20 * STUDS, 0) * e.root.AssemblyMass)
+		end
+	end
+	task.delay(s.hold, function()
+		for _, e in caught do
+			if not e.dead then
+				hit(c, e, s.power * c.B, nil)
+			end
+		end
+	end)
+	return true
+end
+
+handlers.echo = function(c)
+	c.ps.echoUntil = Combat.now() + c.s.duration
+	c.ps.echoMul = c.s.mul
+	Combat.fx("aura", { player = c.ps.player, color = colorOf(c.s), duration = c.s.duration })
+	return true
+end
+
+-- In the browser this rewards tapping in time; here it is one clean beat.
+handlers.beat = function(c)
+	blast(c, c.root.Position, c.s.radius * STUDS, c.s.power * c.B)
+	return true
+end
+
+handlers.rose = function(c)
+	local s = c.s
+	pulse(c, s.waves, 0.45, function(i)
+		blast(c, c.root.Position, s.radius * STUDS * i / s.waves, s.power * c.B)
+	end)
+	return true
+end
+
+handlers.summon = function(c)
+	local s = c.s
 	local now = Combat.now()
-	for i = 1, count do
+	local every = if s.shoots then s.shoots.every else 1.1
+	-- `max` counts what is already standing, so planting a fourth replaces the first.
+	while s.max and #c.ps.minions > 0 and #c.ps.minions + s.count > s.max do
+		table.remove(c.ps.minions, 1)
+	end
+	for i = 1, s.count do
 		table.insert(c.ps.minions, {
-			untilT = now + (s.duration or 12),
-			power = (s.power or 20) * c.B,
-			every = 1 + i * 0.13,
+			untilT = now + s.duration,
+			power = s.power * c.B,
+			every = every + i * 0.13,
 			next = now + i * 0.2,
-			radius = 26 * STUDS,
+			radius = (if s.shoots then s.shoots.range else 16) * STUDS,
 			color = colorOf(s),
 		})
 	end
-	Combat.fx("burst", { at = c.root.Position, color = colorOf(s), count = 10 * count })
+	Combat.fx("burst", { at = c.root.Position, color = colorOf(s), count = math.min(30, 8 * s.count) })
 	return true
 end
 
-handlers.domain = function(c)
+handlers.sanctum = function(c)
 	local s = c.s
 	local now = Combat.now()
-	local radius = (s.radius or 34) * STUDS
+	local radius = s.radius * STUDS
 	c.ps.domain = {
-		untilT = now + (s.duration or 5),
+		untilT = now + s.duration,
 		centre = c.root.Position,
 		radius = radius,
-		power = (s.power or 30) * c.B,
-		tick = s.tick or 1,
+		power = s.power * c.B,
+		tick = s.tick,
 		next = now + 0.8,
-		stun = s.stun == true or s.mode == "slash",
 		nature = s.nature,
+		onHit = s.onHit,
+		heal = s.heal or 0,
 	}
 	Combat.fx("domain", {
 		at = c.root.Position,
 		radius = radius,
 		title = s.title or string.upper(s.name),
-		color = s.color or 0x120a2a,
+		color = s.color,
 		edge = s.edge or 0xffffff,
-		floor = s.floor or s.color or 0x120a2a,
-		open = s.open == true,
-		duration = s.duration or 5,
+		floor = s.floor or s.color,
+		duration = s.duration,
 	})
 	return true
 end
 
-handlers.toggle = function(c)
-	c.ps.infinity = not c.ps.infinity
-	Combat.notice(c.ps.player, if c.ps.infinity then c.s.name .. " is up." else c.s.name .. " is down.")
-	return true
-end
-
--- Set by init: swaps a player into another style's body and kit, or back.
-local transformInto: (ps: Combat.PState, into: string?) -> () = function() end
-
 local Abilities = {}
-Abilities.setTransform = function(fn: (Combat.PState, string?) -> ())
-	transformInto = fn
-end
 
 local function sendCooldown(ps: Combat.PState, key: string, readyAt: number, duration: number)
 	CooldownRemote:FireClient(ps.player, key, readyAt, duration)
@@ -415,34 +731,25 @@ function Abilities.cast(ps: Combat.PState, which: number | string, aim: Vector3)
 	end
 	local cd = if ult then (style.cdFlat or ult.cd) else Rules.cooldownFor(Skills[id :: string], style)
 
-	-- The transform and Mahoraga ultimates have no technique behind them.
+	-- An ascension has no technique behind it: you are simply better for a while.
 	if ult and not id then
 		ps.se -= cost
 		ps.regenBlockedUntil = now + Config.SE_REGEN_DELAY
-		if cd then
-			ps.ultReadyAt = now + cd
-			sendCooldown(ps, "ult", ps.ultReadyAt, cd)
-		end
-		if ult.kind == "transform" then
-			if ps.baseStyle and ult.toggle then
-				transformInto(ps, nil)
-			else
-				transformInto(ps, ult.into)
-				if ult.duration and not ult.toggle then
-					ps.transformUntil = now + ult.duration
-				end
-			end
-		elseif ult.kind == "mahoraga" then
-			table.insert(ps.minions, {
-				untilT = now + (ult.duration or 30),
-				power = 90,
-				every = 1.4,
-				next = now + 1,
-				radius = 40 * STUDS,
-				color = 0xd9d4cc,
-			})
-			Combat.fx("banner", { text = "MAHORAGA", color = 0xd9d4cc })
-		end
+		ps.ultReadyAt = now + (cd or 0)
+		sendCooldown(ps, "ult", ps.ultReadyAt, cd or 0)
+		ps.buff = {
+			untilT = now + ult.duration,
+			dmgMul = 1.6,
+			speedMul = 1.3,
+			costMul = 0.5,
+			regen = 10,
+			leech = 0,
+			aura = { radius = 5, power = 18, every = 0.6 },
+			auraNext = 0,
+			nature = "rift",
+		}
+		Combat.fx("aura", { player = ps.player, color = 0xffd54a, duration = ult.duration })
+		Combat.fx("banner", { text = string.upper(ult.name), color = 0xffd54a })
 		return true
 	end
 
@@ -484,8 +791,17 @@ function Abilities.cast(ps: Combat.PState, which: number | string, aim: Vector3)
 		end
 		sendCooldown(ps, key, now + cd, cd)
 	end
-	if s.type == "domain" then
-		Combat.fx("banner", { text = "DOMAIN EXPANSION", color = s.edge or 0xffffff })
+	if s.title and s.type ~= "sanctum" then
+		Combat.fx("banner", { text = s.title, color = colorOf(s) })
+	end
+	-- Echo: whatever you just did happens again, softer.
+	if now < ps.echoUntil and s.type ~= "echo" then
+		ctx.B = ps.echoMul
+		task.delay(0.4, function()
+			if alive(ctx) then
+				handler(ctx)
+			end
+		end)
 	end
 	Combat.publish(ps)
 	return true
