@@ -54,8 +54,8 @@ end
 print("Data")
 
 H.test("the whole roster came across", function()
-	H.eq(count(Styles), 20, "characters")
-	H.eq(count(Skills), 145, "techniques")
+	H.eq(count(Styles), 23, "characters")
+	H.eq(count(Skills), 163, "techniques")
 	H.eq(count(Enemies), 42, "enemies")
 	H.eq(count(Maps), 9, "worlds")
 	H.eq(#RulesData.BOSS_IDS, 11, "ten keepers' fights, and the pair is two")
