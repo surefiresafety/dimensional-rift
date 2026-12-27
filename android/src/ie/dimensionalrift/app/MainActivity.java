@@ -2,6 +2,7 @@ package ie.dimensionalrift.app;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
@@ -68,6 +69,11 @@ public final class MainActivity extends Activity {
     @JavascriptInterface public void join(String at) { relay.join(at); }
     @JavascriptInterface public void find() { hold(true); relay.find(); }
     @JavascriptInterface public void send(String body) { relay.send(body); }
+    /** Hands the room code to whichever app the player chooses. */
+    @JavascriptInterface public void share(String text) {
+      String t = text == null ? "" : text.substring(0, Math.min(200, text.length()));
+      runOnUiThread(() -> startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, t), null)));
+    }
     @JavascriptInterface public void leave() { hold(false); relay.leave(); }
   }
 
